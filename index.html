@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pagamento Pix</title>
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    --bg: #f2f5f4; --card: #ffffff; --text: #14201c; --muted: #5d6b66;
+    --line: #dde4e1; --accent: #1a9e85; --accent-ink: #ffffff; --ok: #157a4a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1513; --card: #18211e; --text: #e8efec; --muted: #9aaba4;
+      --line: #2a3632; --accent: #2bbf9f; --accent-ink: #06231c; --ok: #4fd08f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; padding: 24px 16px;
+  }
+  main { width: 100%; max-width: 420px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px 20px; }
+  h1 { font-size: 1.1rem; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  h1 svg { width: 22px; height: 22px; color: var(--accent); }
+  .sub { color: var(--muted); font-size: .9rem; margin: 0 0 20px; }
+  .valor { font-size: 2.2rem; font-weight: 700; letter-spacing: -.02em; margin: 0 0 18px; }
+  dl { margin: 0 0 20px; display: grid; gap: 10px; }
+  dl div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  dt { color: var(--muted); font-size: .9rem; }
+  dd { margin: 0; text-align: right; font-weight: 600; word-break: break-all; }
+  #qr { display: flex; justify-content: center; margin: 4px 0 20px; }
+  #qr canvas, #qr img { background: #fff; padding: 10px; border-radius: 12px; width: 200px; height: 200px; }
+  label { font-size: .85rem; color: var(--muted); display: block; margin-bottom: 6px; }
+  textarea {
+    width: 100%; resize: none; height: 92px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--bg); color: var(--text); padding: 10px; font: 12px/1.4 ui-monospace, Consolas, monospace;
+  }
+  button {
+    width: 100%; margin-top: 12px; border: 0; border-radius: 12px; padding: 15px;
+    font: inherit; font-weight: 700; cursor: pointer; background: var(--accent); color: var(--accent-ink);
+  }
+  button.sec { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 600; }
+  button.done { background: var(--ok); color: #fff; }
+  .steps { color: var(--muted); font-size: .85rem; margin: 18px 0 0; padding-left: 18px; }
+  .empty { text-align: center; color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section class="card" id="pay" hidden>
+    <h1>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2 22 12 12 22 2 12z"/><path d="M8 12h8"/></svg>
+      Pagamento via Pix
+    </h1>
+    <p class="sub">Copie o código e cole no app do seu banco (Pix Copia e Cola).</p>
+    <p class="valor" id="valor" hidden></p>
+    <dl id="info"></dl>
+    <div id="qr"></div>
+    <label for="code">Pix Copia e Cola</label>
+    <textarea id="code" readonly></textarea>
+    <button id="copyCode">Copiar código Pix</button>
+    <button id="copyKey" class="sec">Copiar só a chave</button>
+    <ol class="steps">
+      <li>Toque em <b>Copiar código Pix</b>.</li>
+      <li>Abra o app do banco &rarr; Pix &rarr; <b>Pix Copia e Cola</b>.</li>
+      <li>Cole o código e confirme o pagamento.</li>
+    </ol>
+  </section>
+  <section class="card empty" id="empty" hidden>
+    <h1 style="justify-content:center">Nenhum dado Pix recebido</h1>
+    <p class="sub" style="margin:0">Aproxime o celular da etiqueta NFC novamente.</p>
+  </section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+(function () {
+  // Lê parâmetros da URL (?a=b) e também do hash (#a=b)
+  var p = new URLSearchParams(location.search);
+  new URLSearchParams(location.hash.replace(/^#/, '')).forEach(function (v, k) { if (!p.has(k)) p.set(k, v); });
+  function get() { for (var i = 0; i < arguments.length; i++) { var v = p.get(arguments[i]); if (v) return v.trim(); } return ''; }
+
+  function clean(s, max) {
+    return s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 .\-]/g, '').toUpperCase().trim().slice(0, max);
+  }
+  function f(id, val) { return id + String(val.length).padStart(2, '0') + val; }
+  function crc16(str) {
+    var crc = 0xFFFF;
+    for (var i = 0; i < str.length; i++) {
+      crc ^= str.charCodeAt(i) << 8;
+      for (var j = 0; j < 8; j++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+    }
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  }
+  function normKey(k) {
+    if (k.indexOf('@') > -1) return k.toLowerCase();                       // e-mail
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(k)) return k.toLowerCase();       // chave aleatória
+    var d = k.replace(/\D/g, '');
+    if (/^\+/.test(k)) return '+' + d;                                     // telefone
+    if (d.length === 11 || d.length === 14) return d;                       // CPF / CNPJ
+    return k;
+  }
+  function fmtKey(k) {
+    if (/^\d{14}$/.test(k)) return k.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+    if (/^\d{11}$/.test(k)) return k.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+    return k;
+  }
+  function parseValor(v) {
+    if (!v) return '';
+    v = v.replace(/[^\d.,]/g, '');
+    if (v.indexOf(',') > -1) v = v.replace(/\./g, '').replace(',', '.');
+    var n = parseFloat(v);
+    return n > 0 ? n.toFixed(2) : '';
+  }
+  // Lê campos de um código Pix já pronto, para exibir os dados
+  function parseEMV(s) {
+    var out = {}, i = 0;
+    while (i + 4 <= s.length) {
+      var id = s.substr(i, 2), len = parseInt(s.substr(i + 2, 2), 10);
+      if (isNaN(len)) break;
+      out[id] = s.substr(i + 4, len); i += 4 + len;
+    }
+    return out;
+  }
+
+  var code = get('pix', 'brcode', 'code', 'copiaecola');
+  var chave = normKey(get('chave', 'key', 'k'));
+  var nome = get('nome', 'name', 'n');
+  var cidade = get('cidade', 'city', 'c');
+  var valor = parseValor(get('valor', 'value', 'v', 'amount'));
+  var txid = (get('txid', 'id', 'ref').replace(/[^A-Za-z0-9]/g, '').slice(0, 25)) || '***';
+  var desc = get('desc', 'msg', 'info');
+
+  if (code) {
+    var e = parseEMV(code), mai = parseEMV(e['26'] || '');
+    chave = chave || mai['01'] || '';
+    nome = nome || e['59'] || ''; cidade = cidade || e['60'] || '';
+    valor = valor || e['54'] || ''; desc = desc || mai['02'] || '';
+  } else if (chave) {
+    var mai2 = f('00', 'br.gov.bcb.pix') + f('01', chave);
+    var d = desc ? clean(desc, 72 - mai2.length - 4) : '';
+    if (d) mai2 += f('02', d);
+    code = f('00', '01') + f('26', mai2) + f('52', '0000') + f('53', '986') +
+      (valor ? f('54', valor) : '') + f('58', 'BR') +
+      f('59', clean(nome, 25) || 'RECEBEDOR') + f('60', clean(cidade, 15) || 'BRASIL') +
+      f('62', f('05', txid)) + '6304';
+    code += crc16(code);
+  }
+
+  if (!code) { document.getElementById('empty').hidden = false; return; }
+  document.getElementById('pay').hidden = false;
+
+  if (valor) {
+    var ve = document.getElementById('valor');
+    ve.textContent = Number(valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    ve.hidden = false;
+  }
+  var info = document.getElementById('info');
+  function row(label, val) {
+    if (!val) return;
+    var div = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label; dd.textContent = val; div.append(dt, dd); info.append(div);
+  }
+  row('Recebedor', nome); row('Cidade', cidade); row('Chave Pix', fmtKey(chave)); row('Descrição', desc);
+  // Qualquer outro dado que vier na etiqueta NFC também aparece
+  var known = ['pix','brcode','code','copiaecola','chave','key','k','nome','name','n','cidade','city','c','valor','value','v','amount','txid','id','ref','desc','msg','info'];
+  p.forEach(function (v, k) { if (known.indexOf(k) < 0 && v) row(k.charAt(0).toUpperCase() + k.slice(1), v); });
+
+  document.getElementById('code').value = code;
+  if (window.QRCode) new QRCode(document.getElementById('qr'), { text: code, width: 400, height: 400, correctLevel: QRCode.CorrectLevel.M });
+
+  function copy(text, btn, label) {
+    function ok() { btn.textContent = 'Copiado! ✓'; btn.classList.add('done'); setTimeout(function () { btn.textContent = label; btn.classList.remove('done'); }, 2500); }
+    function fallback() {
+      var t = document.getElementById('code'), old = t.value; t.value = text; t.select(); t.setSelectionRange(0, 99999);
+      try { document.execCommand('copy'); ok(); } catch (e) { alert('Selecione e copie manualmente.'); }
+      t.value = old;
+    }
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(ok, fallback); else fallback();
+  }
+  var bc = document.getElementById('copyCode'), bk = document.getElementById('copyKey');
+  bc.onclick = function () { copy(code, bc, 'Copiar código Pix'); };
+  if (chave) bk.onclick = function () { copy(chave, bk, 'Copiar só a chave'); }; else bk.hidden = true;
+})();
+</script>
+</body>
+</html>
